@@ -1,0 +1,25 @@
+{
+  "name": "jira-integration-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Jira — smart NL-to-JQL search, workload analysis, sprint planning, bottleneck detection, and standup generation.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": { "jira-integration-mcp": "dist/index.js" },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "jest --config jest.config.cjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.1"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.0.0",
+    "@types/node": "^20.0.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.1.0",
+    "typescript": "^5.6.0"
+  },
+  "keywords": ["mcp", "jira", "project-management", "sprint-planning", "ai"],
+  "license": "MIT"
+}
