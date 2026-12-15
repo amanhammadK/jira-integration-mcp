@@ -1,249 +1,221 @@
-# Jira Integration MCP
+# jira-integration-mcp
 
-[![MCP](https://img.shields.io/badge/MCP-Compatible-blue)](https://modelcontextprotocol.io)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.6-blue)](https://www.typescriptlang.org)
-[![Jira API](https://img.shields.io/badge/Jira%20API-v3-blue)](https://developer.atlassian.com/cloud/jira/platform/rest/v3/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+JQL validator, local-first Jira triage MCP server, and sprint-health auditor with dry-run mutation guards.
 
-MCP server for Jira — smart NL-to-JQL search, workload analysis, sprint planning, bottleneck detection, and standup generation.
+Built on the Python 3.10+ standard library with zero mandatory runtime dependencies. Runs against both live Jira Cloud REST API v3 instances and local JSON/SQLite issue stores for offline triage, CI checks, and deterministic testing.
 
-## Features
+## Architecture
 
-- **Smart Search** — Parse natural language queries into JQL (e.g., "bugs assigned to me this week in Payment project")
-- **Workload Analysis** — Analyze team workload distribution with overloaded/underutilized detection
-- **Sprint Planning** — AI-powered sprint suggestions based on priority, dependencies, and velocity
-- **Bottleneck Detection** — Find stale issues, blocked tasks, and circular dependency chains
-- **Standup Generation** — Auto-generate standup reports from Jira activity
-- **Full CRUD** — Create, read, update, and transition Jira issues
-
-## Tools
-
-| Tool | Description |
-|------|-------------|
-| `list_projects` | List all Jira projects |
-| `list_issues` | Search issues by project or JQL |
-| `get_issue` | Get a specific issue by key |
-| `create_issue` | Create a new issue |
-| `transition_issue` | Move an issue to a new status |
-| `smart_search` | Natural language search converted to JQL |
-| `analyze_workload` | Team workload distribution analysis |
-| `suggest_sprint` | AI sprint planning suggestions |
-| `detect_bottlenecks` | Find stale and blocked issues |
-| `generate_standup` | Generate standup reports |
+```
+                +-------------------------------------+
+                |   MCP Client (stdio JSON-RPC 2.0)   |
+                |      or CLI (`jira-mcp <cmd>`)      |
+                +------------------+------------------+
+                                   |
+                                   v
+      +-----------------------------------------------------------+
+      |                    jira_mcp Core                          |
+      |  +-------------------+  +------------------------------+  |
+      |  | Pure-Python JQL   |  | Sprint-Health Auditor        |  |
+      |  | Lexer -> AST ->   |  | - unassigned high-prio bugs  |  |
+      |  | Validator & Eval  |  | - mid-sprint scope creep     |  |
+      |  +-------------------+  | - stale in-progress tickets  |  |
+      |                         | - blockers & WIP overload    |  |
+      |  +-------------------+  +------------------------------+  |
+      |  | Dry-Run Guarded   |                                    |
+      |  | Transition Engine |  (dry_run=true by default)         |
+      |  +-------------------+                                    |
+      +-------------+----------------------+----------------------+
+                    |                      |
+                    v                      v
+        +-----------------------+  +-----------------------+
+        | Local Issue Store     |  | Jira REST API v3      |
+        | JSON (.json) or       |  | Basic / Bearer Auth   |
+        | SQLite (.db/.sqlite)  |  | (urllib stdlib)       |
+        +-----------------------+  +-----------------------+
+```
 
 ## Installation
 
+Install directly from GitHub:
+
 ```bash
-npm install jira-integration-mcp
+pip install git+https://github.com/amanhammadK/jira-integration-mcp.git
 ```
 
-### From Source
+For local development:
 
 ```bash
-git clone https://github.com/your-org/jira-integration-mcp.git
+git clone https://github.com/amanhammadK/jira-integration-mcp.git
 cd jira-integration-mcp
-npm install
-npm run build
+pip install -e ".[dev]"
 ```
 
-## Usage
+## Quick Start (Local-First Mode)
 
-### MCP Server Configuration
+Generate a sample local JSON or SQLite store to test queries, transitions, and sprint audits offline:
+
+```bash
+jira-mcp init-store ./triage.json
+```
+
+### 1. Validate JQL Syntax and Normalize Queries
+
+```bash
+jira-mcp validate "project = ENG and status in ('To Do', 'In Progress') and priority != Low order by priority desc"
+```
+
+Sample output:
+
+```text
+JQL Validation: VALID
+Normalized:     project = ENG AND status IN ("To Do", "In Progress") AND priority != Low ORDER BY priority DESC
+Fields:         project, status, priority
+Order By:       priority DESC
+```
+
+### 2. Search Issues Locally or Against Jira
+
+```bash
+jira-mcp search 'project = ENG AND status IN ("To Do", "In Progress") AND priority != Low ORDER BY priority DESC' --store ./triage.json
+```
+
+Sample output:
+
+```text
+Matched 3 issue(s) [backend=json]
+KEY        TYPE     PRIORITY  STATUS        ASSIGNEE        SUMMARY
+-------------------------------------------------------------------
+ENG-101    Bug      Highest   To Do         Unassigned      Webhook retry worker drops idempotency key on 502
+ENG-102    Bug      High      In Progress   alice.chen      Connection pool leaks sockets during Postgres failover
+ENG-105    Task     High      To Do         devon.park      Backfill missing invoice PDFs for EU enterprise accounts
+```
+
+### 3. Dry-Run Guarded Workflow Transitions
+
+Transitions default to dry-run mode and validate allowed workflow transitions without writing changes:
+
+```bash
+jira-mcp transition ENG-101 "In Progress" --store ./triage.json --comment "Investigating 502 retries"
+```
+
+Sample output:
+
+```text
+Transition [DRY-RUN]: ENG-101 (To Do -> In Progress)
+Detail:      Dry-run mode active: no changes written. Pass dry_run=false (or --execute) to apply.
+Comment:     Investigating 502 retries
+Allowed:     In Progress, Blocked, Won't Do
+```
+
+Pass `--execute` to apply the transition and record the audit entry:
+
+```bash
+jira-mcp transition ENG-101 "In Progress" --store ./triage.json --comment "Investigating 502 retries" --execute
+```
+
+### 4. Audit Sprint Health
+
+```bash
+jira-mcp health --store ./triage.json --sprint "Sprint 42" --as-of 2026-06-10T12:00:00Z
+```
+
+Sample output:
+
+```text
+Sprint Health Audit: Sprint 42 (as of 2026-06-10T12:00:00Z)
+Health Score: 35/100  |  Risk Level: CRITICAL
+Progress:     1/6 issues (16.7%) | 3/26 pts (11.5%)
+
+Findings:
+  - Unassigned high-priority bugs: 1
+      * ENG-101 [Highest] Webhook retry worker drops idempotency key on 502
+  - Scope creep additions:         1 (5 pts, 16.7% of sprint)
+      * ENG-105 (+101.0h after start) Backfill missing invoice PDFs for EU enterprise accounts
+  - Stale in-progress tickets:     2
+      * ENG-102 [In Progress, 7.2d stale, owner=alice.chen] Connection pool leaks sockets during Postgres failover
+      * ENG-106 [Blocked, 6.0d stale, owner=marcus.reed] Migrate webhook signing secret rotation to KMS envelope
+  - Blocked tickets:               1
+      * ENG-106 [Medium] Migrate webhook signing secret rotation to KMS envelope
+  - Unestimated active issues:     1
+      * ENG-106 [Blocked] Migrate webhook signing secret rotation to KMS envelope
+
+Recommendations:
+  - Assign owners immediately to high-priority bug(s): ENG-101.
+  - Triage stale in-progress ticket(s) inactive for >= 3d: ENG-102, ENG-106.
+  - Review mid-sprint scope additions (1 issue(s), 5 pts): ENG-105.
+  - Escalate blocker dependencies on: ENG-106.
+  - Add story point estimates to active issue(s): ENG-106.
+```
+
+## MCP Server Mode (Stdio JSON-RPC 2.0)
+
+Start the stdio MCP server against a local store or live Jira Cloud credentials:
+
+```bash
+jira-mcp serve --store ./triage.json
+```
+
+Example MCP client configuration:
 
 ```json
 {
   "mcpServers": {
     "jira": {
-      "command": "node",
-      "args": ["path/to/jira-integration-mcp/dist/index.js"],
-      "env": {
-        "JIRA_URL": "https://your-domain.atlassian.net",
-        "JIRA_EMAIL": "your-email@example.com",
-        "JIRA_API_TOKEN": "your-api-token"
-      }
+      "command": "jira-mcp",
+      "args": ["serve", "--store", "/path/to/triage.db"]
     }
   }
 }
 ```
 
-### Smart Search (Natural Language)
-
-```typescript
-const result = await client.callTool({
-  name: "smart_search",
-  arguments: {
-    query: "high priority bugs in PROJ assigned to John last 7 days"
-  }
-});
-
-// Returns:
-// {
-//   "jql": "project=\"PROJ\" AND assignee=\"John\" AND created >= \"2024-01-08\" AND issuetype=\"bug\" AND priority=high ORDER BY updated DESC",
-//   "results": [...],
-//   "analysis": { "complexity": "medium", "filters": [...] }
-// }
-```
-
-### Analyze Team Workload
-
-```typescript
-const result = await client.callTool({
-  name: "analyze_workload",
-  arguments: { projectKey: "PROJ" }
-});
-
-// Returns per-person story points, overloaded/underutilized detection
-```
-
-### Sprint Planning
-
-```typescript
-const result = await client.callTool({
-  name: "suggest_sprint",
-  arguments: {
-    projectKey: "PROJ",
-    velocity: 40
-  }
-});
-
-// Returns prioritized issue list with capacity analysis
-```
-
-### Detect Bottlenecks
-
-```typescript
-const result = await client.callTool({
-  name: "detect_bottlenecks",
-  arguments: { projectKey: "PROJ" }
-});
-
-// Returns stale issues, blocked tasks, circular dependencies
-```
-
-### Generate Standup
-
-```typescript
-const result = await client.callTool({
-  name: "generate_standup",
-  arguments: { assignee: "John Smith" }
-});
-
-// Returns yesterday's work, current tasks, blockers, recent completions
-```
-
-## Smart Search Capabilities
-
-The natural language parser understands:
-
-| Intent | Example | JQL Generated |
-|--------|---------|---------------|
-| Project filter | "in PROJ" | `project="PROJ"` |
-| Assignee | "assigned to John" | `assignee="John"` |
-| Date ranges | "this week", "last 7 days" | `created >= "2024-01-08"` |
-| Issue types | "bugs", "stories", "tasks" | `issuetype="bug"` |
-| Priorities | "high priority", "blockers" | `priority=high` |
-| Status | "in progress", "blocked" | `status="In Progress"` |
-| Text search | `"login error"` | `summary ~ "login error"` |
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────┐
-│             MCP Client (IDE/Agent)          │
-└──────────────────┬──────────────────────────┘
-                   │
-                   ▼
-┌─────────────────────────────────────────────┐
-│         Jira Integration MCP Server         │
-│  ┌─────────────┐  ┌──────────────────────┐  │
-│  │ Smart Search │  │ Workload Analyzer    │  │
-│  │ NL → JQL     │  │ • Story points       │  │
-│  └──────┬──────┘  │ • Overloaded detect  │  │
-│         │         └──────────┬───────────┘  │
-│  ┌──────┴──────┐  ┌─────────┴──────────┐   │
-│  │   Sprint    │  │  Bottleneck         │   │
-│  │  Planner    │  │  Detector           │   │
-│  └──────┬──────┘  └─────────┬──────────┘   │
-│         │                   │              │
-│         ▼                   ▼              │
-│  ┌──────────────────────────────────────┐   │
-│  │        Jira REST API v3              │   │
-│  │  • Basic Auth (email + token)        │   │
-│  │  • Full CRUD operations              │   │
-│  │  • JQL query execution               │   │
-│  └──────────────────────────────────────┘   │
-└─────────────────────────────────────────────┘
-```
-
-## Sprint Planning Algorithm
-
-1. **Fetch all open issues** in the project
-2. **Score each issue** by:
-   - Priority weight (blocker=5, critical=5, high=4, medium=3, low=2)
-   - Dependency count (prefer independent issues)
-   - Story points (default to 1 if unestimated)
-3. **Sort** by priority DESC, dependencies ASC, points DESC
-4. **Select issues** greedily until velocity capacity is reached
-5. **Flag concerns**:
-   - Issues lacking story point estimates
-   - High-priority issues that don't fit capacity
-   - Over/under-utilization warnings
-
-## Bottleneck Detection
-
-### Stale Issues
-Issues with no activity for more than 7 days (configurable).
-
-### Blocked Issues
-Issues with inbound "blocks" links from other issues.
-
-### Circular Dependencies
-DFS-based cycle detection in the dependency graph. Returns full chain: `A → B → C → A`.
-
-## Environment Variables
-
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `JIRA_URL` | Jira instance URL (e.g., `https://domain.atlassian.net`) | Yes |
-| `JIRA_EMAIL` | Jira account email | Yes |
-| `JIRA_API_TOKEN` | Jira API token | Yes |
-
-### Generating a Jira API Token
-
-1. Go to https://id.atlassian.com/manage-profile/security/api-tokens
-2. Click "Create API token"
-3. Copy the token and store it securely
-
-## Workload Analysis Output
-
-```json
-{
-  "projectKey": "PROJ",
-  "totalOpenIssues": 47,
-  "assignments": [
-    {
-      "assignee": "Alice Chen",
-      "openIssues": 12,
-      "totalStoryPoints": 34,
-      "byStatus": { "In Progress": 5, "To Do": 7 },
-      "byPriority": { "High": 3, "Medium": 8, "Low": 1 },
-      "avgAgeDays": 14
-    }
-  ],
-  "overloaded": ["Alice Chen"],
-  "underutilized": ["Bob Smith"],
-  "averagePoints": 18.5,
-  "medianPoints": 16,
-  "summary": "Project PROJ: 47 open issues across 3 people. Avg 18.5 pts/person. Overloaded: Alice Chen. Underutilized: Bob Smith."
-}
-```
-
-## Testing
+To connect to a live Jira Cloud instance instead of a local store, set environment variables and omit `--store`:
 
 ```bash
-npm test
+export JIRA_BASE_URL="https://your-org.atlassian.net"
+export JIRA_EMAIL="you@your-org.com"
+export JIRA_API_TOKEN="your-api-token"
+jira-mcp serve --backend jira
+```
+
+### Exposed MCP Tools
+
+| Tool | Read-Only | Destructive | Description |
+| --- | --- | --- | --- |
+| `search_jql` | `true` | `false` | Evaluate JQL against local JSON/SQLite store or Jira REST API v3 |
+| `validate_jql` | `true` | `false` | Parse and validate JQL syntax, fields, operators, and return normalized JQL |
+| `get_issue` | `true` | `false` | Fetch full issue metadata, comments, and allowed transitions |
+| `transition_issue` | `false` | `true` | Transition workflow status; guarded by `dry_run=true` by default |
+| `sprint_health` | `true` | `false` | Audit sprint risks (unassigned high-priority bugs, scope creep, stale tickets) |
+
+## CLI Reference
+
+| Subcommand | Key Flags | Exit Codes |
+| --- | --- | --- |
+| `jira-mcp validate <jql>` | `--strict`, `--json` | `0` valid, `2` invalid JQL |
+| `jira-mcp search <jql>` | `--store`, `--backend`, `--limit`, `--start-at`, `--current-user`, `--json` | `0` ok, `1` store/query error |
+| `jira-mcp get <issue_key>` | `--store`, `--backend`, `--json` | `0` found, `1` not found/error |
+| `jira-mcp transition <key> <status>` | `--store`, `--comment`, `--execute`, `--json` | `0` valid/applied, `1` blocked/error |
+| `jira-mcp health` | `--store`, `--sprint`, `--project`, `--stale-days`, `--grace-hours`, `--wip-limit`, `--as-of`, `--fail-below`, `--json` | `0` ok, `1` error, `2` bad timestamp, `3` below `--fail-below` |
+| `jira-mcp init-store <path>` | `--format json\|sqlite`, `--force` | `0` created, `1` file exists |
+| `jira-mcp serve` | `--store`, `--backend auto\|json\|sqlite\|jira` | `0` clean EOF shutdown |
+
+## Supported JQL Grammar
+
+- Operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `~`, `!~`, `IN (...)`, `NOT IN (...)`, `IS EMPTY`, `IS NOT EMPTY`, `IS NULL`, `IS NOT NULL`
+- Logical combinators: `AND`, `OR`, `NOT`, nested parentheses `(...)`
+- Functions and relative dates: `currentUser()`, `now()`, `startOfDay()`, `-7d`, `-24h`, `-2w`
+- Ordering: multi-key `ORDER BY <field> [ASC|DESC], ...` with priority rank ordering and numeric issue-key suffix sorting
+- Fields: `key`, `project`, `summary`, `description`, `text`, `type`/`issuetype`, `status`, `priority`, `assignee`, `reporter`, `sprint`, `labels`, `components`, `story_points`, `resolution`, `created`, `updated`
+
+## Development and Testing
+
+```bash
+ruff format src tests
+ruff check src tests
+pytest -q
 ```
 
 ## License
 
-MIT
+MIT License. Copyright (c) 2026 Aman Hammad.
